@@ -21,6 +21,7 @@ const supportItems = [
   { title: "Escalations", href: "/escalations", icon: AlertTriangle },
 ];
 const adminItems = [
+  { title: "Team", href: "/admin/team", icon: Users },
   { title: "Categories", href: "/admin/categories", icon: FolderTree },
   { title: "Tags", href: "/admin/tags", icon: Tags },
   { title: "SLA Policies", href: "/admin/sla-policies", icon: Shield },

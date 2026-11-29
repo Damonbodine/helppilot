@@ -1,6 +1,8 @@
 "use client";
 
-import { useConvexAuth } from "convex/react";
+import { useEffect } from "react";
+import { useConvexAuth, useMutation } from "convex/react";
+import { api } from "../../../convex/_generated/api";
 import { redirect } from "next/navigation";
 import { SidebarProvider, SidebarInset } from "@/components/ui/sidebar";
 import { AppSidebar } from "@/components/app-sidebar";
@@ -12,6 +14,12 @@ export function AuthenticatedShell({
   children: React.ReactNode;
 }) {
   const { isAuthenticated, isLoading } = useConvexAuth();
+  const upsertCurrentUser = useMutation(api.users.upsertCurrentUser);
+
+  // Record who signed in so an Admin can find them in Admin > Team.
+  useEffect(() => {
+    if (isAuthenticated) upsertCurrentUser({}).catch(console.error);
+  }, [isAuthenticated, upsertCurrentUser]);
 
   if (isLoading) {
     return (

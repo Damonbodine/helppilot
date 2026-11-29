@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { query, mutation } from "./_generated/server";
+import { getActiveAgent, requireStaff } from "./authHelpers";
 
 const VALID_TRANSITIONS: Record<string, string[]> = {
   Open: ["Triaged", "Closed"],
@@ -32,8 +33,8 @@ export const list = query({
     }
     if (args.priority) tickets = tickets.filter((t) => t.priority === args.priority);
     if (args.unassignedOnly) tickets = tickets.filter((t) => !t.assignedAgentId);
-    // Check if user is requester (no agent record) and scope to own tickets
-    const agent = await ctx.db.query("agents").withIndex("by_userId", (q) => q.eq("userId", identity.subject)).first();
+    // Requesters (no active agent record) only ever see their own tickets
+    const agent = await getActiveAgent(ctx);
     if (!agent) {
       tickets = tickets.filter((t) => t.requesterId === identity.subject);
     }
@@ -48,7 +49,7 @@ export const getById = query({
     if (!identity) return null;
     const ticket = await ctx.db.get(args.ticketId);
     if (!ticket) return null;
-    const agent = await ctx.db.query("agents").withIndex("by_userId", (q) => q.eq("userId", identity.subject)).first();
+    const agent = await getActiveAgent(ctx);
     if (!agent && ticket.requesterId !== identity.subject) return null;
     return ticket;
   },
@@ -68,14 +69,20 @@ export const getDashboardStats = query({
   handler: async (ctx) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) return { openCount: 0, slaCompliancePercent: 0, avgResolutionHours: 0, avgSatisfaction: 0 };
-    const allTickets = await ctx.db.query("tickets").collect();
+    // Staff see organization-wide numbers; requesters see numbers for their own tickets only.
+    const isStaff = !!(await getActiveAgent(ctx));
+    const allTickets = isStaff
+      ? await ctx.db.query("tickets").collect()
+      : await ctx.db.query("tickets").withIndex("by_requesterId", (q) => q.eq("requesterId", identity.subject)).collect();
     const openStatuses = ["Open", "Triaged", "InProgress", "OnHold"];
     const openCount = allTickets.filter((t) => openStatuses.includes(t.status)).length;
     const resolved = allTickets.filter((t) => t.resolvedAt);
     const slaCompliant = resolved.filter((t) => t.slaResolutionMet === true).length;
     const slaCompliancePercent = resolved.length > 0 ? Math.round((slaCompliant / resolved.length) * 100) : 100;
     const avgResolutionHours = resolved.length > 0 ? Math.round(resolved.reduce((sum, t) => sum + ((t.resolvedAt! - t.createdAt) / 3600000), 0) / resolved.length * 10) / 10 : 0;
-    const ratings = await ctx.db.query("satisfactionRatings").collect();
+    const ratings = isStaff
+      ? await ctx.db.query("satisfactionRatings").collect()
+      : await ctx.db.query("satisfactionRatings").withIndex("by_requesterId", (q) => q.eq("requesterId", identity.subject)).collect();
     const avgSatisfaction = ratings.length > 0 ? Math.round(ratings.reduce((sum, r) => sum + r.rating, 0) / ratings.length * 10) / 10 : 0;
     return { openCount, slaCompliancePercent, avgResolutionHours, avgSatisfaction };
   },
@@ -86,6 +93,7 @@ export const getTeamStats = query({
   handler: async (ctx) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) return { unassignedCount: 0, slaCompliance: 0, escalationCount: 0, agents: [] };
+    if (!(await getActiveAgent(ctx))) return { unassignedCount: 0, slaCompliance: 0, escalationCount: 0, agents: [] };
     const allTickets = await ctx.db.query("tickets").collect();
     const unassignedCount = allTickets.filter((t) => !t.assignedAgentId && t.status === "Open").length;
     const agents = await ctx.db.query("agents").withIndex("by_isActive", (q) => q.eq("isActive", true)).collect();
@@ -102,7 +110,7 @@ export const getAgentStats = query({
   handler: async (ctx) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) return null;
-    const agent = await ctx.db.query("agents").withIndex("by_userId", (q) => q.eq("userId", identity.subject)).first();
+    const agent = await getActiveAgent(ctx);
     if (!agent) return null;
     const myTickets = await ctx.db.query("tickets").withIndex("by_assignedAgentId", (q) => q.eq("assignedAgentId", agent._id)).collect();
     const activeTickets = myTickets.filter((t) => ["Triaged", "InProgress", "OnHold"].includes(t.status));
@@ -164,8 +172,9 @@ export const update = mutation({
     const ticket = await ctx.db.get(args.ticketId);
     if (!ticket) throw new Error("Ticket not found");
     if (ticket.status === "Closed") throw new Error("Cannot modify a closed ticket");
-    const agent = await ctx.db.query("agents").withIndex("by_userId", (q) => q.eq("userId", identity.subject)).first();
-    if (!agent && ticket.requesterId === identity.subject) {
+    const agent = await getActiveAgent(ctx);
+    if (!agent) {
+      if (ticket.requesterId !== identity.subject) throw new Error("You can only update your own tickets");
       if (ticket.status !== "Open") throw new Error("Requester can only update description when status is Open");
       if (args.title || args.categoryId || args.priority || args.tags) throw new Error("Requester can only update description");
     }
@@ -185,6 +194,7 @@ export const updateStatus = mutation({
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Not authenticated");
+    await requireStaff(ctx);
     const ticket = await ctx.db.get(args.ticketId);
     if (!ticket) throw new Error("Ticket not found");
     const allowed = VALID_TRANSITIONS[ticket.status];
@@ -221,6 +231,7 @@ export const searchResolved = query({
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) return [];
+    if (!(await getActiveAgent(ctx))) return [];
     const resolved = await ctx.db.query("tickets").withIndex("by_status", (q) => q.eq("status", "Resolved")).collect();
     const closed = await ctx.db.query("tickets").withIndex("by_status", (q) => q.eq("status", "Closed")).collect();
     const all = [...resolved, ...closed];
@@ -238,10 +249,11 @@ export const assign = mutation({
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Not authenticated");
+    await requireStaff(ctx);
     const ticket = await ctx.db.get(args.ticketId);
     if (!ticket) throw new Error("Ticket not found");
     const agent = await ctx.db.get(args.agentId);
-    if (!agent) throw new Error("Agent not found");
+    if (!agent || !agent.isActive) throw new Error("Agent not found");
     if (agent.currentTicketCount >= agent.maxTicketLoad && !args.forceAssign) throw new Error("Agent at capacity. Use forceAssign to override.");
     // Decrement old agent if reassigning
     if (ticket.assignedAgentId && ticket.assignedAgentId !== args.agentId) {

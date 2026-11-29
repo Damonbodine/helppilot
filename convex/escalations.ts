@@ -1,11 +1,13 @@
 import { v } from "convex/values";
 import { query, mutation } from "./_generated/server";
+import { getActiveAgent } from "./authHelpers";
 
 export const list = query({
   args: {},
   handler: async (ctx) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) return [];
+    if (!(await getActiveAgent(ctx))) return [];
     return await ctx.db.query("escalations").order("desc").collect();
   },
 });
@@ -15,6 +17,7 @@ export const listByTicket = query({
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) return [];
+    if (!(await getActiveAgent(ctx))) return [];
     return await ctx.db.query("escalations").withIndex("by_ticketId", (q) => q.eq("ticketId", args.ticketId)).collect();
   },
 });
@@ -24,8 +27,9 @@ export const create = mutation({
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Not authenticated");
-    const callerAgent = await ctx.db.query("agents").withIndex("by_userId", (q) => q.eq("userId", identity.subject)).first();
-    const id = await ctx.db.insert("escalations", { ...args, fromAgentId: callerAgent?._id, createdAt: Date.now() });
+    const callerAgent = await getActiveAgent(ctx);
+    if (!callerAgent) throw new Error("Staff access required");
+    const id = await ctx.db.insert("escalations", { ...args, fromAgentId: callerAgent._id, createdAt: Date.now() });
     const ticket = await ctx.db.get(args.ticketId);
     if (args.toAgentId) {
       const toAgent = await ctx.db.get(args.toAgentId);

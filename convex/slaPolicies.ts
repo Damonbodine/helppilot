@@ -1,11 +1,13 @@
 import { v } from "convex/values";
 import { query, mutation } from "./_generated/server";
+import { getActiveAgent, requireStaff } from "./authHelpers";
 
 export const list = query({
   args: {},
   handler: async (ctx) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) return [];
+    if (!(await getActiveAgent(ctx))) return [];
     return await ctx.db.query("slaPolicies").collect();
   },
 });
@@ -15,6 +17,7 @@ export const getById = query({
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) return null;
+    if (!(await getActiveAgent(ctx))) return null;
     return await ctx.db.get(args.policyId);
   },
 });
@@ -24,6 +27,7 @@ export const getDefaultByPriority = query({
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) return null;
+    if (!(await getActiveAgent(ctx))) return null;
     const policies = await ctx.db.query("slaPolicies").withIndex("by_priority", (q) => q.eq("priority", args.priority)).collect();
     return policies.find((p) => p.isDefault && p.isActive) ?? null;
   },
@@ -34,6 +38,7 @@ export const create = mutation({
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Not authenticated");
+    await requireStaff(ctx, ["Admin"]);
     if (args.isDefault) {
       const existing = await ctx.db.query("slaPolicies").withIndex("by_priority", (q) => q.eq("priority", args.priority)).collect();
       for (const p of existing) { if (p.isDefault) await ctx.db.patch(p._id, { isDefault: false }); }
@@ -47,6 +52,7 @@ export const update = mutation({
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Not authenticated");
+    await requireStaff(ctx, ["Admin"]);
     const policy = await ctx.db.get(args.policyId);
     if (!policy) throw new Error("Policy not found");
     if (args.isDefault) {
@@ -65,6 +71,7 @@ export const remove = mutation({
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Not authenticated");
+    await requireStaff(ctx, ["Admin"]);
     await ctx.db.delete(args.policyId);
   },
 });
