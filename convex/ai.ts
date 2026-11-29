@@ -1,6 +1,15 @@
 import { v } from "convex/values";
-import { action } from "./_generated/server";
+import { action, type ActionCtx } from "./_generated/server";
 import { api } from "./_generated/api";
+
+// Every AI action is staff-only (the UI only shows these to staff). Checked
+// before any data is read; the queries used below are themselves gated too.
+async function requireStaffCaller(ctx: ActionCtx): Promise<void> {
+  const identity = await ctx.auth.getUserIdentity();
+  if (!identity) throw new Error("Not authenticated");
+  const me = await ctx.runQuery(api.users.getCurrentUser, {});
+  if (!me || me.role === "Requester") throw new Error("Staff access required");
+}
 
 async function callOpenRouter(prompt: string, systemPrompt: string): Promise<string> {
   const apiKey = process.env.OPENROUTER_API_KEY;
@@ -9,7 +18,7 @@ async function callOpenRouter(prompt: string, systemPrompt: string): Promise<str
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
     body: JSON.stringify({
-      model: "nvidia/nemotron-3-super-120b-a12b:free",
+      model: process.env.OPENROUTER_MODEL ?? "nvidia/nemotron-3-super-120b-a12b:free",
       messages: [
         { role: "system", content: systemPrompt },
         { role: "user", content: prompt },
@@ -28,6 +37,7 @@ async function callOpenRouter(prompt: string, systemPrompt: string): Promise<str
 export const triageTicket = action({
   args: { title: v.string(), description: v.string() },
   handler: async (ctx, args) => {
+    await requireStaffCaller(ctx);
     const categories = await ctx.runQuery(api.categories.list, { activeOnly: true });
     const agents = await ctx.runQuery(api.agents.list, {});
     const tags = await ctx.runQuery(api.tags.list, {});
@@ -57,6 +67,7 @@ Respond with JSON: {"categoryId":"<id>","categoryName":"<name>","priority":"Crit
 export const suggestResolutions = action({
   args: { ticketId: v.id("tickets") },
   handler: async (ctx, args) => {
+    await requireStaffCaller(ctx);
     const ticket = await ctx.runQuery(api.tickets.getById, { ticketId: args.ticketId });
     if (!ticket) throw new Error("Ticket not found");
     const resolvedTickets = await ctx.runQuery(api.tickets.searchResolved, { search: ticket.title });
@@ -93,6 +104,7 @@ Respond with JSON: {"suggestions":[{"title":"<solution title>","summary":"<solut
 export const draftResponse = action({
   args: { ticketId: v.id("tickets") },
   handler: async (ctx, args) => {
+    await requireStaffCaller(ctx);
     const ticket = await ctx.runQuery(api.tickets.getById, { ticketId: args.ticketId });
     if (!ticket) throw new Error("Ticket not found");
     const systemPrompt = `You are a professional IT helpdesk agent drafting an initial response to a ticket requester. Be helpful, empathetic, and clear. For common issues provide solution steps. For complex issues acknowledge receipt and set expectations.`;
@@ -117,6 +129,7 @@ Respond with ONLY the response text, no JSON wrapping.`;
 export const generateKbArticle = action({
   args: { ticketId: v.id("tickets") },
   handler: async (ctx, args) => {
+    await requireStaffCaller(ctx);
     const ticket = await ctx.runQuery(api.tickets.getById, { ticketId: args.ticketId });
     if (!ticket) throw new Error("Ticket not found");
     const replies = await ctx.runQuery(api.ticketReplies.getConversation, { ticketId: args.ticketId });

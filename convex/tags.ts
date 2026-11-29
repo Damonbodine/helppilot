@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { query, mutation } from "./_generated/server";
+import { requireStaff } from "./authHelpers";
 
 export const list = query({
   args: {},
@@ -15,6 +16,7 @@ export const create = mutation({
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Not authenticated");
+    await requireStaff(ctx, ["Admin"]);
     return await ctx.db.insert("tags", { ...args, usageCount: 0, createdAt: Date.now() });
   },
 });
@@ -24,6 +26,7 @@ export const update = mutation({
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Not authenticated");
+    await requireStaff(ctx, ["Admin"]);
     const { tagId, ...updates } = args;
     const filtered = Object.fromEntries(Object.entries(updates).filter(([, val]) => val !== undefined));
     await ctx.db.patch(tagId, filtered);
@@ -35,6 +38,7 @@ export const remove = mutation({
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Not authenticated");
+    await requireStaff(ctx, ["Admin"]);
     await ctx.db.delete(args.tagId);
   },
 });

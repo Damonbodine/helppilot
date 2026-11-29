@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { query, mutation } from "./_generated/server";
+import { requireStaff } from "./authHelpers";
 
 export const list = query({
   args: { activeOnly: v.optional(v.boolean()) },
@@ -25,6 +26,7 @@ export const create = mutation({
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Not authenticated");
+    await requireStaff(ctx, ["Admin"]);
     const id = await ctx.db.insert("categories", { ...args, createdAt: Date.now() });
     await ctx.db.insert("auditLogs", { userId: identity.subject, action: "Create", entityType: "Category", entityId: id, newValue: JSON.stringify(args), createdAt: Date.now() });
     return id;
@@ -36,6 +38,7 @@ export const update = mutation({
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Not authenticated");
+    await requireStaff(ctx, ["Admin"]);
     const { categoryId, ...updates } = args;
     const filtered = Object.fromEntries(Object.entries(updates).filter(([, val]) => val !== undefined));
     await ctx.db.patch(categoryId, filtered);
@@ -48,6 +51,7 @@ export const remove = mutation({
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Not authenticated");
+    await requireStaff(ctx, ["Admin"]);
     await ctx.db.delete(args.categoryId);
     await ctx.db.insert("auditLogs", { userId: identity.subject, action: "Delete", entityType: "Category", entityId: args.categoryId, createdAt: Date.now() });
   },

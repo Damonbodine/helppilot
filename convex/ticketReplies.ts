@@ -1,13 +1,19 @@
 import { v } from "convex/values";
 import { query, mutation } from "./_generated/server";
+import { getActiveAgent } from "./authHelpers";
 
 export const listByTicket = query({
   args: { ticketId: v.id("tickets") },
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) return [];
+    const agent = await getActiveAgent(ctx);
+    if (!agent) {
+      // Requesters only see public replies on their own tickets
+      const ticket = await ctx.db.get(args.ticketId);
+      if (!ticket || ticket.requesterId !== identity.subject) return [];
+    }
     const replies = await ctx.db.query("ticketReplies").withIndex("by_ticketId", (q) => q.eq("ticketId", args.ticketId)).collect();
-    const agent = await ctx.db.query("agents").withIndex("by_userId", (q) => q.eq("userId", identity.subject)).first();
     if (!agent) return replies.filter((r) => !r.isInternal);
     return replies;
   },
@@ -20,7 +26,7 @@ export const create = mutation({
     if (!identity) throw new Error("Not authenticated");
     const ticket = await ctx.db.get(args.ticketId);
     if (!ticket) throw new Error("Ticket not found");
-    const agent = await ctx.db.query("agents").withIndex("by_userId", (q) => q.eq("userId", identity.subject)).first();
+    const agent = await getActiveAgent(ctx);
     if (args.isInternal && !agent) throw new Error("Only staff can create internal notes");
     if (!agent && ticket.requesterId !== identity.subject) throw new Error("You can only reply on your own tickets");
     const replyId = await ctx.db.insert("ticketReplies", { ...args, authorId: identity.subject, createdAt: Date.now() });
@@ -44,6 +50,7 @@ export const getConversation = query({
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) return [];
+    if (!(await getActiveAgent(ctx))) return [];
     return await ctx.db.query("ticketReplies").withIndex("by_ticketId", (q) => q.eq("ticketId", args.ticketId)).collect();
   },
 });

@@ -2,6 +2,15 @@ import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
 export default defineSchema({
+  // One row per person who has signed in, so an Admin can find them and give
+  // them a staff role. clerkId is the Clerk subject (same as requesterId/userId).
+  users: defineTable({
+    clerkId: v.string(),
+    name: v.string(),
+    email: v.string(),
+    createdAt: v.number(),
+  })
+    .index("by_clerkId", ["clerkId"]),
   tickets: defineTable({
     title: v.string(),
     description: v.string(),
